@@ -1,6 +1,7 @@
 """Application configuration with safe defaults and no hardcoded secrets."""
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import List
 
@@ -36,7 +37,11 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> List[str]:
-        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+        render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+        if render_url and render_url not in origins:
+            origins.append(render_url)
+        return origins
 
 
 @lru_cache

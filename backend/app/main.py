@@ -69,7 +69,7 @@ def create_app() -> FastAPI:
             content={"detail": "An internal processing error occurred. No sensitive details were exposed."},
         )
 
-    @app.get("/api/health", tags=["System"])
+    @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
     def health_check():
         return {
             "status": "ok",
@@ -88,7 +88,7 @@ def create_app() -> FastAPI:
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-        @app.get("/{full_path:path}", include_in_schema=False)
+        @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
         def serve_spa(full_path: str):
             if full_path.startswith("api/"):
                 return JSONResponse(status_code=404, content={"detail": "API endpoint not found."})
@@ -97,7 +97,7 @@ def create_app() -> FastAPI:
                 return FileResponse(target)
             return FileResponse(FRONTEND_DIST / "index.html")
     else:
-        @app.get("/", include_in_schema=False)
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
         def root_fallback():
             return {
                 "status": "ok",

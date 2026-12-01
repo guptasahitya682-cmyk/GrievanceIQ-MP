@@ -1,6 +1,5 @@
 """Dataset Management API routes: list, upload CSV, validate, filter, export, and reset demo."""
 
-from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -14,7 +13,9 @@ from app.models import Dataset, Grievance
 from app.schemas import DatasetOut, GrievanceOut
 from app.services.audit_service import record_audit_log
 from app.services.csv_service import CSVValidationError, export_grievances_csv, parse_and_validate_csv
+from app.services.similarity_engine import invalidate_similarity_cache
 from app.services.synthetic_data import ensure_seed_data, generate_synthetic_records
+from app.utils import get_active_dataset, parse_iso_date_bound
 
 router = APIRouter(prefix="/api/datasets", tags=["Datasets"])
 
@@ -99,6 +100,7 @@ async def upload_csv_dataset(
     )
     db.commit()
     db.refresh(new_ds)
+    invalidate_similarity_cache()
 
     return {
         "dataset": _to_dataset_out(new_ds, settings.synthetic_label),
@@ -128,6 +130,7 @@ def activate_dataset(dataset_id: int, db: Session = Depends(get_db)):
     )
     db.commit()
     db.refresh(target)
+    invalidate_similarity_cache()
     return _to_dataset_out(target, settings.synthetic_label)
 
 
@@ -157,6 +160,7 @@ def reset_to_demo_dataset(db: Session = Depends(get_db)):
         db.commit()
         db.refresh(demo)
 
+    invalidate_similarity_cache()
     return _to_dataset_out(demo, settings.synthetic_label)
 
 
@@ -184,18 +188,14 @@ def _query_filtered_grievances(
         q = q.filter(Grievance.language == language)
     if repeat_only:
         q = q.filter(Grievance.repeat_indicator.is_(True))
-    if date_from:
-        try:
-            start_dt = datetime.fromisoformat(date_from).replace(tzinfo=timezone.utc)
-            q = q.filter(Grievance.created_at >= start_dt)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid date_from format.") from exc
-    if date_to:
-        try:
-            end_dt = datetime.fromisoformat(date_to).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-            q = q.filter(Grievance.created_at <= end_dt)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid date_to format.") from exc
+    start_dt = parse_iso_date_bound(date_from, field_name="date_from") if date_from else None
+    end_dt = parse_iso_date_bound(date_to, end_of_day=True, field_name="date_to") if date_to else None
+    if start_dt and end_dt and end_dt < start_dt:
+        raise HTTPException(status_code=400, detail="date_to must be on or after date_from.")
+    if start_dt:
+        q = q.filter(Grievance.created_at >= start_dt)
+    if end_dt:
+        q = q.filter(Grievance.created_at <= end_dt)
     if search and search.strip():
         term = f"%{search.strip()}%"
         q = q.filter(
@@ -223,9 +223,7 @@ def get_grievances(
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
-    ds = db.query(Dataset).filter(Dataset.is_active.is_(True)).first()
-    if not ds:
-        ds = ensure_seed_data(db)
+    ds = get_active_dataset(db)
 
     q = _query_filtered_grievances(
         db,
@@ -265,9 +263,7 @@ def export_filtered_csv(
     search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    ds = db.query(Dataset).filter(Dataset.is_active.is_(True)).first()
-    if not ds:
-        ds = ensure_seed_data(db)
+    ds = get_active_dataset(db)
 
     rows = (
         _query_filtered_grievances(

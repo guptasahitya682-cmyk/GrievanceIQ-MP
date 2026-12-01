@@ -163,3 +163,13 @@ def test_report_summary_and_district_cluster_consistency(client):
     assert bhopal_report["metrics"]["total_records"] == districts["Bhopal"]["total_complaints"]
     assert bhopal_report["metrics"]["unresolved_complaints"] == districts["Bhopal"]["unresolved_complaints"]
 
+    # Hotspot scores should meaningfully differentiate districts rather than saturating at 100.0
+    scores = [d["hotspot_score"] for d in districts.values()]
+    assert len(set(scores)) >= 4
+    assert max(scores) < 100.0
+
+    # Inverted date ranges should return a clear 400 validation error
+    bad_dates = client.get("/api/dashboard?date_from=2026-11-20&date_to=2026-11-01")
+    assert bad_dates.status_code == 400
+    assert "date_to" in bad_dates.json()["detail"]
+

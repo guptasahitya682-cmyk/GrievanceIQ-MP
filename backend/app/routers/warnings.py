@@ -12,17 +12,10 @@ from app.models import AlertFeedback, AuditLog, Dataset, Grievance
 from app.schemas import AlertFeedbackIn, AuditLogOut
 from app.services.audit_service import record_audit_log
 from app.services.similarity_engine import analyze_repeat_patterns
-from app.services.synthetic_data import ensure_seed_data
 from app.services.warning_engine import generate_early_warnings
+from app.utils import get_active_dataset
 
 router = APIRouter(prefix="/api", tags=["Early Warnings & Audit"])
-
-
-def _get_active_dataset(db: Session) -> Dataset:
-    ds = db.query(Dataset).filter(Dataset.is_active.is_(True)).first()
-    if not ds:
-        ds = ensure_seed_data(db)
-    return ds
 
 
 @router.get("/warnings")
@@ -32,7 +25,7 @@ def list_early_warnings(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     clusters, _ = analyze_repeat_patterns(
         rows,
@@ -61,7 +54,7 @@ def update_warning_feedback(
     payload: AlertFeedbackIn,
     db: Session = Depends(get_db),
 ):
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     existing = (
         db.query(AlertFeedback)
         .filter(AlertFeedback.dataset_id == ds.id, AlertFeedback.alert_key == alert_key)

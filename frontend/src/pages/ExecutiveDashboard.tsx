@@ -20,7 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { api } from '../api/client';
+import { api, isAbortError } from '../api/client';
 import { ConfidenceBadge } from '../components/ConfidenceBadge';
 import { StatCard } from '../components/StatCard';
 import type { DashboardPayload, PageId } from '../types';
@@ -28,9 +28,10 @@ import type { DashboardPayload, PageId } from '../types';
 interface Props {
   onNavigate: (page: PageId) => void;
   refreshSignal: number;
+  onMetaLoaded?: (meta: { datasetName: string; activeWarnings: number }) => void;
 }
 
-export function ExecutiveDashboard({ onNavigate, refreshSignal }: Props) {
+export function ExecutiveDashboard({ onNavigate, refreshSignal, onMetaLoaded }: Props) {
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [department, setDepartment] = useState('');
   const [district, setDistrict] = useState('');
@@ -40,24 +41,32 @@ export function ExecutiveDashboard({ onNavigate, refreshSignal }: Props) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
     api
-      .getDashboard({ department, district, date_from: dateFrom, date_to: dateTo })
+      .getDashboard({ department, district, date_from: dateFrom, date_to: dateTo }, controller.signal)
       .then((res) => {
-        if (active) setData(res);
+        setData(res);
+        if (!department && !district && !dateFrom && !dateTo && onMetaLoaded) {
+          onMetaLoaded({
+            datasetName: res.dataset.name,
+            activeWarnings: res.kpis.active_warnings,
+          });
+        }
       })
-      .catch((err: Error) => {
-        if (active) setError(err.message);
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) {
+          setError((err as Error).message);
+        }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [department, district, dateFrom, dateTo, refreshSignal]);
+  }, [department, district, dateFrom, dateTo, refreshSignal, onMetaLoaded]);
 
   if (loading && !data) {
     return <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading executive intelligence...</div>;

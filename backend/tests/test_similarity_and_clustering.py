@@ -81,3 +81,17 @@ def test_synthetic_corpus_produces_multiple_recurring_clusters():
     departments = {c.department for c in clusters}
     assert "Water Supply" in departments
     assert "Electricity" in departments
+
+
+def test_token_boundary_prevents_false_hindi_substring_bridging():
+    from app.services.similarity_engine import invalidate_similarity_cache
+
+    invalidate_similarity_cache()
+    # "चैनल" contains "नल" as a substring, so it must NOT trigger "tap water"
+    norm_channel = normalize_bilingual_text("टीवी चैनल सिग्नल खराब है")
+    assert "tap" not in norm_channel
+    assert "water" not in norm_channel
+
+    norm_dirty = normalize_bilingual_text("दूषित और बदबूदार पानी आ रहा है")
+    assert "contaminated" in norm_dirty
+    assert "water" in norm_dirty

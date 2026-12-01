@@ -1,18 +1,11 @@
 """Intervention Impact Tracker: before/after complaint comparisons with non-causal safeguards."""
 
-from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from datetime import timedelta
+from typing import List
 
 from app.models import Grievance, Intervention
 from app.schemas import InterventionOut, TrendPoint
-
-
-def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+from app.utils import as_utc
 
 
 def enrich_intervention_metrics(
@@ -20,10 +13,10 @@ def enrich_intervention_metrics(
     grievances: List[Grievance],
 ) -> InterventionOut:
     """Compute recorded before/after complaint trends for an intervention without claiming causation."""
-    base_start = _as_utc(intervention.baseline_start)
-    base_end = _as_utc(intervention.baseline_end)
-    eval_start = _as_utc(intervention.evaluation_start) or base_end
-    eval_end = _as_utc(intervention.evaluation_end) or (eval_start + timedelta(days=30))
+    base_start = as_utc(intervention.baseline_start)
+    base_end = as_utc(intervention.baseline_end)
+    eval_start = as_utc(intervention.evaluation_start) or base_end
+    eval_end = as_utc(intervention.evaluation_end) or (eval_start + timedelta(days=30))
 
     matching = [
         g for g in grievances
@@ -38,11 +31,11 @@ def enrich_intervention_metrics(
 
     before_items = [
         g for g in matching
-        if base_start <= _as_utc(g.created_at) <= base_end
+        if base_start <= as_utc(g.created_at) <= base_end
     ]
     after_items = [
         g for g in matching
-        if eval_start < _as_utc(g.created_at) <= eval_end
+        if eval_start < as_utc(g.created_at) <= eval_end
     ]
 
     before_count = len(before_items)
@@ -65,7 +58,7 @@ def enrich_intervention_metrics(
         b_end = span_start + timedelta(seconds=(idx + 1) * step)
         count = sum(
             1 for g in matching
-            if b_start <= _as_utc(g.created_at) <= b_end
+            if b_start <= as_utc(g.created_at) <= b_end
         )
         midpoint = b_start + timedelta(seconds=step / 2)
         if midpoint <= base_end:
@@ -109,8 +102,8 @@ def enrich_intervention_metrics(
         evaluation_end=eval_end,
         completion_notes=intervention.completion_notes,
         officer_feedback=intervention.officer_feedback,
-        created_at=_as_utc(intervention.created_at),
-        updated_at=_as_utc(intervention.updated_at),
+        created_at=as_utc(intervention.created_at),
+        updated_at=as_utc(intervention.updated_at),
         before_count=before_count,
         after_count=after_count,
         observed_change_pct=observed_change_pct,

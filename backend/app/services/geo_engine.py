@@ -30,6 +30,7 @@ def build_geographic_summary(
             if not district or d == district:
                 cluster_counts_by_dist[d] += 1
 
+    max_district_total = max((len(items) for items in by_district.values()), default=1)
     summaries: List[DistrictSummary] = []
     for dist_name, items in by_district.items():
         total = len(items)
@@ -37,13 +38,16 @@ def build_geographic_summary(
         reopened_cnt = sum(1 for g in items if g.reopened)
         unresolved_cnt = sum(1 for g in items if g.status in ("Open", "In Progress", "Reopened"))
         repeat_rate = round((repeat_cnt / total) * 100.0, 1) if total else 0.0
+        reopen_rate = (reopened_cnt / total) * 100.0 if total else 0.0
+        unresolved_rate = (unresolved_cnt / total) * 100.0 if total else 0.0
 
         dept_top = Counter(g.department for g in items).most_common(1)[0][0]
         svc_top = Counter(g.service_category for g in items).most_common(1)[0][0]
 
-        # Hotspot score blends volume, repeat rate, and unresolved pressure (0-100 scale)
+        # Differentiated 0-100 hotspot index blending relative volume, repeat rate, reopen rate, and backlog rate
+        rel_vol = (total / max(1, max_district_total)) * 100.0
         hotspot_score = round(
-            min(100.0, (total * 1.4) + (repeat_rate * 0.45) + (reopened_cnt * 1.2)),
+            min(100.0, (rel_vol * 0.35) + (repeat_rate * 0.35) + (reopen_rate * 0.15) + (unresolved_rate * 0.15)),
             1,
         )
 
@@ -59,7 +63,9 @@ def build_geographic_summary(
                     "zone": zone_name,
                     "count": len(z_items),
                     "repeat_count": sum(1 for z in z_items if z.repeat_indicator),
+                    "reopened_count": sum(1 for z in z_items if z.reopened),
                     "unresolved_count": sum(1 for z in z_items if z.status in ("Open", "In Progress", "Reopened")),
+                    "top_department": Counter(z.department for z in z_items).most_common(1)[0][0],
                     "top_service": Counter(z.service_category for z in z_items).most_common(1)[0][0],
                 }
             )

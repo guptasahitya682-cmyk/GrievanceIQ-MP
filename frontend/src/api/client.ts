@@ -14,6 +14,10 @@ import type {
 
 const BASE = '/api';
 
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: options?.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
@@ -46,16 +50,22 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 }
 
 export const api = {
-  getDashboard(params: { department?: string; district?: string; date_from?: string; date_to?: string } = {}) {
-    return requestJson<DashboardPayload>(`${BASE}/dashboard${buildQuery(params)}`);
+  getDashboard(
+    params: { department?: string; district?: string; date_from?: string; date_to?: string } = {},
+    signal?: AbortSignal,
+  ) {
+    return requestJson<DashboardPayload>(`${BASE}/dashboard${buildQuery(params)}`, { signal });
   },
 
-  getRadar(params: {
-    department?: string;
-    district?: string;
-    similarity_threshold?: number;
-    min_cluster_size?: number;
-  } = {}) {
+  getRadar(
+    params: {
+      department?: string;
+      district?: string;
+      similarity_threshold?: number;
+      min_cluster_size?: number;
+    } = {},
+    signal?: AbortSignal,
+  ) {
     return requestJson<{
       dataset_id: number;
       dataset_name: string;
@@ -65,10 +75,10 @@ export const api = {
       near_duplicate_pairs: NearDuplicatePair[];
       available_departments: string[];
       available_districts: string[];
-    }>(`${BASE}/radar${buildQuery(params)}`);
+    }>(`${BASE}/radar${buildQuery(params)}`, { signal });
   },
 
-  getRootCauses(params: { department?: string; district?: string } = {}) {
+  getRootCauses(params: { department?: string; district?: string } = {}, signal?: AbortSignal) {
     return requestJson<{
       dataset_id: number;
       dataset_name: string;
@@ -76,10 +86,10 @@ export const api = {
       hypotheses: RootCauseHypothesis[];
       available_departments: string[];
       available_districts: string[];
-    }>(`${BASE}/root-causes${buildQuery(params)}`);
+    }>(`${BASE}/root-causes${buildQuery(params)}`, { signal });
   },
 
-  getGeography(params: { department?: string; district?: string } = {}) {
+  getGeography(params: { department?: string; district?: string } = {}, signal?: AbortSignal) {
     return requestJson<{
       dataset_id: number;
       dataset_name: string;
@@ -87,7 +97,7 @@ export const api = {
       districts: DistrictSummary[];
       available_departments: string[];
       available_districts: string[];
-    }>(`${BASE}/geography${buildQuery(params)}`);
+    }>(`${BASE}/geography${buildQuery(params)}`, { signal });
   },
 
   getRecommendations(params: { department?: string; district?: string } = {}) {
@@ -183,18 +193,21 @@ export const api = {
     return requestJson<DatasetInfo>(`${BASE}/datasets/reset-demo`, { method: 'POST' });
   },
 
-  getGrievances(params: {
-    department?: string;
-    district?: string;
-    status?: string;
-    language?: string;
-    repeat_only?: boolean;
-    date_from?: string;
-    date_to?: string;
-    search?: string;
-    limit?: number;
-    offset?: number;
-  } = {}) {
+  getGrievances(
+    params: {
+      department?: string;
+      district?: string;
+      status?: string;
+      language?: string;
+      repeat_only?: boolean;
+      date_from?: string;
+      date_to?: string;
+      search?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+    signal?: AbortSignal,
+  ) {
     return requestJson<{
       dataset_id: number;
       dataset_name: string;
@@ -202,7 +215,7 @@ export const api = {
       items: GrievanceRecord[];
       available_departments: string[];
       available_districts: string[];
-    }>(`${BASE}/datasets/grievances${buildQuery(params)}`);
+    }>(`${BASE}/datasets/grievances${buildQuery(params)}`, { signal });
   },
 
   exportCsvUrl(params: Record<string, string | boolean | undefined>) {

@@ -19,16 +19,9 @@ from app.services.intervention_service import enrich_intervention_metrics
 from app.services.recommendation_engine import build_recommendations
 from app.services.root_cause_engine import generate_root_cause_hypotheses
 from app.services.similarity_engine import analyze_repeat_patterns
-from app.services.synthetic_data import ensure_seed_data
+from app.utils import get_active_dataset
 
 router = APIRouter(prefix="/api", tags=["Prevention & Interventions"])
-
-
-def _get_active_dataset(db: Session) -> Dataset:
-    ds = db.query(Dataset).filter(Dataset.is_active.is_(True)).first()
-    if not ds:
-        ds = ensure_seed_data(db)
-    return ds
 
 
 @router.get("/recommendations")
@@ -38,7 +31,7 @@ def list_recommendations(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     clusters, _ = analyze_repeat_patterns(
         rows,
@@ -47,7 +40,7 @@ def list_recommendations(
         district=district,
     )
     hypotheses = generate_root_cause_hypotheses(clusters)
-    recs = build_recommendations(db, ds.id, hypotheses)
+    recs = build_recommendations(db, ds.id, hypotheses, clusters=clusters)
     return {
         "dataset_id": ds.id,
         "dataset_name": ds.name,
@@ -63,7 +56,7 @@ def update_recommendation_decision(
     payload: RecommendationDecisionIn,
     db: Session = Depends(get_db),
 ):
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     existing = (
         db.query(RecommendationFeedback)
         .filter(
@@ -126,7 +119,7 @@ def list_interventions(
     district: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     grievances = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     q = db.query(Intervention).filter(Intervention.dataset_id == ds.id)
     if department:
@@ -151,7 +144,7 @@ def list_interventions(
 
 @router.post("/interventions", status_code=201)
 def create_intervention(payload: InterventionCreateIn, db: Session = Depends(get_db)):
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     if payload.baseline_end < payload.baseline_start:
         raise HTTPException(status_code=400, detail="baseline_end must be on or after baseline_start.")
     if payload.evaluation_start and payload.evaluation_end and payload.evaluation_end < payload.evaluation_start:
@@ -201,7 +194,7 @@ def update_intervention(
     payload: InterventionUpdateIn,
     db: Session = Depends(get_db),
 ):
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     entry = (
         db.query(Intervention)
         .filter(Intervention.id == intervention_id, Intervention.dataset_id == ds.id)

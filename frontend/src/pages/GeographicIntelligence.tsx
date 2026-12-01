@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Lock, MapPin } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { api } from '../api/client';
+import { api, isAbortError } from '../api/client';
 import { MPMap } from '../components/MPMap';
 import type { DistrictSummary } from '../types';
 
@@ -16,25 +16,25 @@ export function GeographicIntelligence({ refreshSignal }: { refreshSignal: numbe
   const [error, setError] = useState('');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
+    setError('');
     api
-      .getGeography({ department, district })
+      .getGeography({ department, district }, controller.signal)
       .then((res) => {
-        if (!active) return;
         setDistrictsData(res.districts);
         setPrivacyNotice(res.privacy_notice);
         setDepartments(res.available_departments);
         setDistrictsList(res.available_districts);
       })
-      .catch((err: Error) => {
-        if (active) setError(err.message);
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setError((err as Error).message);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [department, district, refreshSignal]);
 

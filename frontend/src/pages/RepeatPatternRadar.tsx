@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { GitCompare, Languages, Radar, SlidersHorizontal } from 'lucide-react';
-import { api } from '../api/client';
+import { api, isAbortError } from '../api/client';
 import type { ClusterOut, NearDuplicatePair } from '../types';
 
 export function RepeatPatternRadar({ refreshSignal }: { refreshSignal: number }) {
@@ -16,30 +16,36 @@ export function RepeatPatternRadar({ refreshSignal }: { refreshSignal: number })
   const [error, setError] = useState('');
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    api
-      .getRadar({
-        department,
-        district,
-        similarity_threshold: threshold,
-        min_cluster_size: minSize,
-      })
-      .then((res) => {
-        if (!active) return;
-        setClusters(res.clusters);
-        setPairs(res.near_duplicate_pairs);
-        setDepartments(res.available_departments);
-        setDistricts(res.available_districts);
-      })
-      .catch((err: Error) => {
-        if (active) setError(err.message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      setError('');
+      api
+        .getRadar(
+          {
+            department,
+            district,
+            similarity_threshold: threshold,
+            min_cluster_size: minSize,
+          },
+          controller.signal,
+        )
+        .then((res) => {
+          setClusters(res.clusters);
+          setPairs(res.near_duplicate_pairs);
+          setDepartments(res.available_departments);
+          setDistricts(res.available_districts);
+        })
+        .catch((err: unknown) => {
+          if (!isAbortError(err)) setError((err as Error).message);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }, 180);
     return () => {
-      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [department, district, threshold, minSize, refreshSignal]);
 

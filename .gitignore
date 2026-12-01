@@ -6,8 +6,12 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
+data/
 
 # Node / Frontend
 node_modules/

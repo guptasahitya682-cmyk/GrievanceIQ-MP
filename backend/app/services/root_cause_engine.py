@@ -162,15 +162,16 @@ def generate_root_cause_hypotheses(clusters: List[ClusterOut]) -> List[RootCause
         )
 
         best_rule = None
-        best_hits = 0
+        matched_terms: List[str] = []
         for rule in _ROOT_CAUSE_RULES:
             if rule["department"] != cluster.department:
                 continue
-            hits = sum(1 for kw in rule["keywords"] if kw in combined_text)
-            if hits > best_hits:
-                best_hits = hits
+            hits_list = sorted(kw for kw in rule["keywords"] if kw in combined_text)
+            if len(hits_list) > len(matched_terms):
+                matched_terms = hits_list
                 best_rule = rule
 
+        best_hits = len(matched_terms)
         if best_rule is None:
             category = f"Recurring {cluster.service_category} Delivery Gap"
             summary = (
@@ -192,12 +193,19 @@ def generate_root_cause_hypotheses(clusters: List[ClusterOut]) -> List[RootCause
         conf_level, conf_score = _score_confidence(cluster, best_hits)
         repeat_pct = round(100.0 * cluster.repeat_count / max(1, cluster.complaint_count), 1)
         reopen_pct = round(100.0 * cluster.reopened_count / max(1, cluster.complaint_count), 1)
+        unresolved_pct = round(100.0 * cluster.unresolved_count / max(1, cluster.complaint_count), 1)
+        span_days = max(1, (cluster.time_period_end - cluster.time_period_start).days)
 
         why_suggested = [
             f"{cluster.complaint_count} semantically similar complaints grouped across {', '.join(cluster.aggregated_locations[:3])} "
-            f"(avg TF-IDF cosine similarity: {cluster.avg_similarity_score:.2f}).",
-            f"{repeat_pct}% marked as repeat complaints and {reopen_pct}% reopened after prior closure, indicating non-durable fixes.",
-            f"Recurring bilingual/domain keywords detected: {', '.join(cluster.top_terms[:5]) or cluster.service_category}.",
+            f"over {span_days} days (avg TF-IDF cosine similarity: {cluster.avg_similarity_score:.2f}).",
+            f"{repeat_pct}% marked repeat, {reopen_pct}% reopened, and {unresolved_pct}% ({cluster.unresolved_count}) remain unresolved.",
+            (
+                f"Matched service-delivery signal keywords ({', '.join(matched_terms[:5])}) alongside top TF-IDF terms: "
+                f"{', '.join(cluster.top_terms[:5]) or cluster.service_category}."
+                if matched_terms
+                else f"Recurring bilingual/domain keywords detected: {', '.join(cluster.top_terms[:5]) or cluster.service_category}."
+            ),
         ]
 
         hypotheses.append(

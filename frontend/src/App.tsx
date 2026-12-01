@@ -31,16 +31,29 @@ export function App() {
       });
   }, []);
 
+  const handleDashboardMeta = useCallback((meta: { datasetName: string; activeWarnings: number }) => {
+    setActiveDatasetName(meta.datasetName);
+    setActiveWarningsCount(meta.activeWarnings);
+  }, []);
+
   useEffect(() => {
-    syncHeaderMeta();
-  }, [syncHeaderMeta, refreshSignal]);
+    if (activePage !== 'dashboard') {
+      syncHeaderMeta();
+    }
+  }, [activePage, syncHeaderMeta, refreshSignal]);
 
   const bumpRefresh = () => setRefreshSignal((s) => s + 1);
 
   const renderPage = () => {
     switch (activePage) {
       case 'dashboard':
-        return <ExecutiveDashboard onNavigate={setActivePage} refreshSignal={refreshSignal} />;
+        return (
+          <ExecutiveDashboard
+            onNavigate={setActivePage}
+            refreshSignal={refreshSignal}
+            onMetaLoaded={handleDashboardMeta}
+          />
+        );
       case 'radar':
         return <RepeatPatternRadar refreshSignal={refreshSignal} />;
       case 'root-causes':

@@ -1,11 +1,11 @@
 """Prevention Recommendation Engine: maps root-cause hypotheses to preventive actions."""
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.models import RecommendationFeedback
-from app.schemas import RecommendationOut, RootCauseHypothesisOut
+from app.schemas import ClusterOut, RecommendationOut, RootCauseHypothesisOut
 
 
 _INTERVENTION_TEMPLATES: Dict[str, Dict[str, str]] = {
@@ -84,26 +84,34 @@ _INTERVENTION_TEMPLATES: Dict[str, Dict[str, str]] = {
 }
 
 
-def _derive_priority(hyp: RootCauseHypothesisOut) -> tuple[str, str]:
+def _derive_priority(hyp: RootCauseHypothesisOut, cluster: Optional[ClusterOut] = None) -> tuple[str, str]:
+    unresolved = cluster.unresolved_count if cluster else None
+    reopen_pct = round(100.0 * cluster.reopened_count / max(1, cluster.complaint_count), 1) if cluster else None
+    extra = (
+        f" ({unresolved} unresolved, {reopen_pct}% reopened)"
+        if unresolved is not None and reopen_pct is not None
+        else ""
+    )
+
     if hyp.related_complaint_count >= 16 and hyp.confidence_level in ("High", "Moderate"):
         return (
             "Critical",
-            f"High recurrence volume ({hyp.related_complaint_count} related complaints) with {hyp.confidence_level.lower()} "
+            f"High recurrence volume ({hyp.related_complaint_count} related complaints{extra}) with {hyp.confidence_level.lower()} "
             "evidence strength across affected zones.",
         )
-    if hyp.related_complaint_count >= 12 or hyp.confidence_level == "High":
+    if hyp.related_complaint_count >= 12 or hyp.confidence_level == "High" or (unresolved is not None and unresolved >= 10):
         return (
             "High",
-            f"Sustained recurring cluster ({hyp.related_complaint_count} complaints) requiring preventive workflow or infrastructure action.",
+            f"Sustained recurring cluster ({hyp.related_complaint_count} complaints{extra}) requiring preventive workflow or infrastructure action.",
         )
     if hyp.related_complaint_count >= 6:
         return (
             "Medium",
-            f"Moderate cluster size ({hyp.related_complaint_count} complaints); suitable for targeted departmental audit.",
+            f"Moderate cluster size ({hyp.related_complaint_count} complaints{extra}); suitable for targeted departmental audit.",
         )
     return (
         "Low",
-        f"Early/smaller pattern ({hyp.related_complaint_count} complaints); monitor and verify locally.",
+        f"Early/smaller pattern ({hyp.related_complaint_count} complaints{extra}); monitor and verify locally.",
     )
 
 
@@ -111,6 +119,7 @@ def build_recommendations(
     db: Session,
     dataset_id: int,
     hypotheses: List[RootCauseHypothesisOut],
+    clusters: Optional[List[ClusterOut]] = None,
 ) -> List[RecommendationOut]:
     """Generate preventive recommendations merged with officer accept/reject/modify feedback."""
     feedback_rows = (
@@ -119,9 +128,11 @@ def build_recommendations(
         .all()
     )
     fb_by_key = {row.cluster_key: row for row in feedback_rows}
+    cluster_by_key = {c.cluster_key: c for c in (clusters or [])}
 
     recommendations: List[RecommendationOut] = []
     for hyp in hypotheses:
+        cluster = cluster_by_key.get(hyp.cluster_key)
         template = _INTERVENTION_TEMPLATES.get(
             hyp.root_cause_category,
             {
@@ -133,7 +144,13 @@ def build_recommendations(
                 "kpi": ">= 30% reduction in reopened complaints over 30 days",
             },
         )
-        priority, priority_explanation = _derive_priority(hyp)
+        zone_hint = (
+            f" Priority target zones in {', '.join(hyp.affected_districts)}: "
+            f"{', '.join(cluster.aggregated_locations[:2])}."
+            if cluster and cluster.aggregated_locations
+            else ""
+        )
+        priority, priority_explanation = _derive_priority(hyp, cluster)
         rec_id = f"REC-{hyp.cluster_key}"
         fb = fb_by_key.get(hyp.cluster_key)
 
@@ -143,7 +160,7 @@ def build_recommendations(
                 cluster_key=hyp.cluster_key,
                 recurring_problem=hyp.cluster_title,
                 likely_root_cause=hyp.hypothesis_summary,
-                suggested_intervention=template["intervention"],
+                suggested_intervention=f"{template['intervention']}{zone_hint}",
                 responsible_department=hyp.department,
                 affected_districts=hyp.affected_districts,
                 priority=priority,

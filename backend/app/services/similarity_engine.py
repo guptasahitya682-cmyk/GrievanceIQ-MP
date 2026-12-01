@@ -1,8 +1,8 @@
 """Repeat Pattern Radar: transparent TF-IDF + cosine similarity clustering engine."""
 
+from collections import Counter, OrderedDict
 import hashlib
-from collections import Counter
-from datetime import datetime, timezone
+import threading
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -12,12 +12,38 @@ from sklearn.metrics.pairwise import cosine_similarity
 from app.models import Grievance
 from app.schemas import ClusterOut, NearDuplicatePair, SupportingExample
 from app.services.text_normalizer import normalize_bilingual_text
+from app.utils import as_utc
+
+# Bounded in-memory LRU cache keyed by dataset signature + query parameters
+_CLUSTER_CACHE_MAX = 32
+_CLUSTER_CACHE: OrderedDict = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 
 
-def _as_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+def invalidate_similarity_cache() -> None:
+    """Clear cached cluster analyses after dataset changes."""
+    with _CACHE_LOCK:
+        _CLUSTER_CACHE.clear()
+
+
+def _cache_key(
+    grievances: List[Grievance],
+    similarity_threshold: float,
+    min_cluster_size: int,
+    department: Optional[str],
+    district: Optional[str],
+) -> Optional[Tuple]:
+    if not grievances:
+        return None
+    ds_ids = {getattr(g, "dataset_id", None) for g in grievances}
+    if len(ds_ids) != 1 or None in ds_ids:
+        return None
+    ds_id = next(iter(ds_ids))
+    # Fingerprint includes count, complaint IDs, and date bounds so filtered slices never collide
+    sig = hashlib.sha1(
+        "|".join(f"{g.complaint_id}:{g.status}:{g.reopened}" for g in grievances).encode("utf-8")
+    ).hexdigest()[:12]
+    return (ds_id, len(grievances), sig, round(similarity_threshold, 3), min_cluster_size, department or "", district or "")
 
 
 def _stable_cluster_key(department: str, service: str, districts: List[str], top_terms: List[str]) -> str:
@@ -58,6 +84,14 @@ def analyze_repeat_patterns(
     if len(filtered) < 2:
         return [], []
 
+    c_key = _cache_key(filtered, similarity_threshold, min_cluster_size, department, district)
+    if c_key is not None:
+        with _CACHE_LOCK:
+            cached = _CLUSTER_CACHE.get(c_key)
+            if cached is not None:
+                _CLUSTER_CACHE.move_to_end(c_key)
+                return cached
+
     # Vectorize service category + normalized grievance narratives while strictly enforcing
     # district & service coherence during clustering so separate districts never bleed together.
     corpus = [normalize_bilingual_text(f"{g.service_category} {g.complaint_text}") for g in filtered]
@@ -74,59 +108,64 @@ def analyze_repeat_patterns(
     tfidf_matrix = vectorizer.fit_transform(corpus)
     feature_names = np.array(vectorizer.get_feature_names_out())
 
-    # Base text cosine similarity
+    # Base text cosine similarity (dense matrix up to 5000 rows max)
     sim_matrix = cosine_similarity(tfidf_matrix)
     n = len(filtered)
 
-    # Metadata-aware weighting: apply cohesion boosts only within the same district & department
-    # so localized infrastructure issues in different districts do not merge into single-district totals.
-    effective_sim = sim_matrix.copy()
+    # Vectorized metadata-cohesion masks for O(N^2) matrix ops in NumPy rather than pure Python loops
+    depts = np.array([g.department for g in filtered])
+    dists = np.array([g.district for g in filtered])
+    svcs = np.array([g.service_category for g in filtered])
+    timestamps = np.array([as_utc(g.created_at).timestamp() for g in filtered], dtype=np.float64)
+
+    same_dept = depts[:, None] == depts[None, :]
+    same_dist = dists[:, None] == dists[None, :]
+    same_svc = svcs[:, None] == svcs[None, :]
+    within_45d = np.abs(timestamps[:, None] - timestamps[None, :]) <= (45.0 * 86400.0)
+
+    local_same = same_dist & same_dept
+    boost_matrix = np.where(local_same, 0.06, 0.0) + np.where(local_same & same_svc, 0.08, 0.0) + np.where(local_same & within_45d, 0.03, 0.0)
+    effective_sim = np.where(same_dept, np.minimum(1.0, sim_matrix + boost_matrix), sim_matrix * 0.9)
+
+    # Extract top near-duplicate pairs using vectorized upper-triangle indexing
+    tri_i, tri_j = np.triu_indices(n, k=1)
+    pair_mask = (sim_matrix[tri_i, tri_j] >= 0.48) | (
+        (effective_sim[tri_i, tri_j] >= 0.62) & same_dept[tri_i, tri_j] & same_dist[tri_i, tri_j]
+    )
+    cand_i = tri_i[pair_mask]
+    cand_j = tri_j[pair_mask]
+    cand_scores = sim_matrix[cand_i, cand_j]
+    order = np.argsort(-cand_scores)[:20]
+
     near_duplicates: List[NearDuplicatePair] = []
+    for idx in order:
+        i_pos = int(cand_i[idx])
+        j_pos = int(cand_j[idx])
+        gi, gj = filtered[i_pos], filtered[j_pos]
+        near_duplicates.append(
+            NearDuplicatePair(
+                complaint_id_a=gi.complaint_id,
+                complaint_id_b=gj.complaint_id,
+                text_a=gi.complaint_text,
+                text_b=gj.complaint_text,
+                department=gi.department,
+                district=gi.district if gi.district == gj.district else f"{gi.district} / {gj.district}",
+                similarity_score=round(float(cand_scores[idx]), 3),
+                cross_language_hint=(gi.language != gj.language),
+            )
+        )
 
-    for i in range(n):
-        gi = filtered[i]
-        for j in range(i + 1, n):
-            gj = filtered[j]
-            text_sim = float(sim_matrix[i, j])
-            if gi.district == gj.district and gi.department == gj.department:
-                boost = 0.06
-                if gi.service_category == gj.service_category:
-                    boost += 0.08
-                days_apart = abs((_as_utc(gi.created_at) - _as_utc(gj.created_at)).total_seconds()) / 86400.0
-                if days_apart <= 45:
-                    boost += 0.03
-                combined = min(1.0, text_sim + boost)
-            elif gi.department == gj.department:
-                # Different districts in same department rely purely on direct text similarity
-                combined = text_sim
-            else:
-                # Cross-department patterns require stronger direct text similarity
-                combined = text_sim * 0.9
+    # Adjacency matrix constrained by district/department/service coherence
+    coherence_mask = (
+        (effective_sim >= similarity_threshold)
+        & (same_dist | (sim_matrix >= 0.65))
+        & (same_dept | (sim_matrix >= 0.55))
+        & ((~same_dept) | same_svc | (sim_matrix >= 0.45))
+    )
+    np.fill_diagonal(coherence_mask, False)
 
-            effective_sim[i, j] = combined
-            effective_sim[j, i] = combined
-
-            if text_sim >= 0.48 or (combined >= 0.62 and gi.department == gj.department and gi.district == gj.district):
-                if len(near_duplicates) < 40:
-                    near_duplicates.append(
-                        NearDuplicatePair(
-                            complaint_id_a=gi.complaint_id,
-                            complaint_id_b=gj.complaint_id,
-                            text_a=gi.complaint_text,
-                            text_b=gj.complaint_text,
-                            department=gi.department,
-                            district=gi.district if gi.district == gj.district else f"{gi.district} / {gj.district}",
-                            similarity_score=round(text_sim, 3),
-                            cross_language_hint=(gi.language != gj.language),
-                        )
-                    )
-
-    near_duplicates.sort(key=lambda p: p.similarity_score, reverse=True)
-
-    # Connected-components clustering constrained by district/department/service coherence
     visited = [False] * n
     raw_groups: List[List[int]] = []
-
     for start in range(n):
         if visited[start]:
             continue
@@ -136,28 +175,12 @@ def analyze_repeat_patterns(
         while queue:
             curr = queue.pop(0)
             component.append(curr)
-            gc = filtered[curr]
-            for nxt in range(n):
-                if visited[nxt] or effective_sim[curr, nxt] < similarity_threshold:
-                    continue
-                gn = filtered[nxt]
-                same_dept = gc.department == gn.department
-                same_dist = gc.district == gn.district
-                same_svc = gc.service_category == gn.service_category
-                raw_text_sim = float(sim_matrix[curr, nxt])
-
-                # Cross-district merging is allowed only for very strong narrative matches (e.g., statewide portal outage)
-                if not same_dist and raw_text_sim < 0.65:
-                    continue
-                # Within same district, different departments or different service categories require direct text evidence
-                if not same_dept and raw_text_sim < 0.55:
-                    continue
-                if same_dept and not same_svc and raw_text_sim < 0.45:
-                    continue
-
-                visited[nxt] = True
-                queue.append(nxt)
-
+            neighbors = np.flatnonzero(coherence_mask[curr])
+            for nxt in neighbors:
+                nxt_i = int(nxt)
+                if not visited[nxt_i]:
+                    visited[nxt_i] = True
+                    queue.append(nxt_i)
         if len(component) >= min_cluster_size:
             raw_groups.append(component)
 
@@ -168,16 +191,11 @@ def analyze_repeat_patterns(
         centroid = np.asarray(sub_tfidf.mean(axis=0)).ravel()
         centroid_sims = cosine_similarity(sub_tfidf, centroid.reshape(1, -1)).ravel()
 
-        # Pairwise text similarity stats inside cluster
-        pair_scores = []
-        for a_pos in range(len(indices)):
-            for b_pos in range(a_pos + 1, len(indices)):
-                pair_scores.append(float(sim_matrix[indices[a_pos], indices[b_pos]]))
+        sub_sim = sim_matrix[np.ix_(indices, indices)]
+        sub_tri = sub_sim[np.triu_indices(len(indices), k=1)]
+        avg_sim = float(np.mean(sub_tri)) if sub_tri.size else 0.0
+        max_sim = float(np.max(sub_tri)) if sub_tri.size else 0.0
 
-        avg_sim = float(np.mean(pair_scores)) if pair_scores else 0.0
-        max_sim = float(np.max(pair_scores)) if pair_scores else 0.0
-
-        # Top TF-IDF terms describing this cluster
         top_idx = centroid.argsort()[::-1][:8]
         top_terms = [str(feature_names[idx]) for idx in top_idx if centroid[idx] > 0][:6]
 
@@ -192,7 +210,6 @@ def analyze_repeat_patterns(
         districts = [d for d, _ in dist_counts.most_common()]
         locations = [loc for loc, _ in loc_counts.most_common(4)]
 
-        # Pick top representative examples by similarity to centroid (include diverse languages if present)
         ranked = sorted(zip(items, centroid_sims), key=lambda pair: pair[1], reverse=True)
         chosen_examples: List[SupportingExample] = []
         seen_langs = set()
@@ -238,4 +255,12 @@ def analyze_repeat_patterns(
         )
 
     clusters.sort(key=lambda c: (c.complaint_count, c.reopened_count, c.avg_similarity_score), reverse=True)
-    return clusters, near_duplicates[:20]
+    result = (clusters, near_duplicates)
+
+    if c_key is not None:
+        with _CACHE_LOCK:
+            _CLUSTER_CACHE[c_key] = result
+            if len(_CLUSTER_CACHE) > _CLUSTER_CACHE_MAX:
+                _CLUSTER_CACHE.popitem(last=False)
+
+    return result

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, Search } from 'lucide-react';
-import { api } from '../api/client';
+import { api, isAbortError } from '../api/client';
 import { ConfidenceBadge } from '../components/ConfidenceBadge';
 import type { RootCauseHypothesis } from '../types';
 
@@ -15,25 +15,25 @@ export function RootCauseExplorer({ refreshSignal }: { refreshSignal: number }) 
   const [error, setError] = useState('');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
+    setError('');
     api
-      .getRootCauses({ department, district })
+      .getRootCauses({ department, district }, controller.signal)
       .then((res) => {
-        if (!active) return;
         setHypotheses(res.hypotheses);
         setNotice(res.governance_notice);
         setDepartments(res.available_departments);
         setDistricts(res.available_districts);
       })
-      .catch((err: Error) => {
-        if (active) setError(err.message);
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setError((err as Error).message);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [department, district, refreshSignal]);
 

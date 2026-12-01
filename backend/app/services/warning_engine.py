@@ -2,19 +2,14 @@
 
 import hashlib
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Dict, List
 
 from sqlalchemy.orm import Session
 
 from app.models import AlertFeedback, Grievance
 from app.schemas import ClusterOut, EarlyWarningAlertOut, SupportingExample
-
-
-def _as_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+from app.utils import as_utc
 
 
 def _alert_key(kind: str, department: str, district: str, service: str) -> str:
@@ -29,7 +24,7 @@ def _to_example(g: Grievance) -> SupportingExample:
         language=g.language,
         district=g.district,
         aggregated_location=g.aggregated_location,
-        created_at=_as_utc(g.created_at),
+        created_at=as_utc(g.created_at),
         status=g.status,
         reopened=g.reopened,
         similarity_to_centroid=1.0,
@@ -53,8 +48,8 @@ def generate_early_warnings(
     )
     fb_map = {row.alert_key: row for row in feedback_rows}
 
-    max_dt = max(_as_utc(g.created_at) for g in grievances)
-    min_dt = min(_as_utc(g.created_at) for g in grievances)
+    max_dt = max(as_utc(g.created_at) for g in grievances)
+    min_dt = min(as_utc(g.created_at) for g in grievances)
     recent_cutoff = max_dt - timedelta(days=14)
     total_days = max(15.0, (max_dt - min_dt).total_seconds() / 86400.0)
     prior_days = max(14.0, total_days - 14.0)
@@ -68,8 +63,8 @@ def generate_early_warnings(
 
     # 1. Sudden Volume Spike & Emerging Service Pattern detection
     for (dept, dist, service), items in grouped.items():
-        recent_items = [g for g in items if _as_utc(g.created_at) >= recent_cutoff]
-        prior_items = [g for g in items if _as_utc(g.created_at) < recent_cutoff]
+        recent_items = [g for g in items if as_utc(g.created_at) >= recent_cutoff]
+        prior_items = [g for g in items if as_utc(g.created_at) < recent_cutoff]
         recent_cnt = len(recent_items)
         prior_14d_rate = (len(prior_items) / prior_days) * 14.0
         unresolved_cnt = sum(1 for g in items if g.status in ("Open", "In Progress", "Reopened"))
@@ -134,8 +129,8 @@ def generate_early_warnings(
                 and g.service_category == cluster.service_category
                 and g.district in cluster.districts
             ]
-            recent_items = [g for g in matching_items if _as_utc(g.created_at) >= recent_cutoff]
-            prior_items = [g for g in matching_items if _as_utc(g.created_at) < recent_cutoff]
+            recent_items = [g for g in matching_items if as_utc(g.created_at) >= recent_cutoff]
+            prior_items = [g for g in matching_items if as_utc(g.created_at) < recent_cutoff]
             recent_cnt = len(recent_items)
             prior_14d_rate = (len(prior_items) / prior_days) * 14.0
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Download, RotateCcw, Search, Upload } from 'lucide-react';
-import { api } from '../api/client';
+import { api, isAbortError } from '../api/client';
 import type { DatasetInfo, GrievanceRecord } from '../types';
 
 export function DatasetManagement({ onDatasetChanged }: { onDatasetChanged: () => void }) {
@@ -31,25 +31,31 @@ export function DatasetManagement({ onDatasetChanged }: { onDatasetChanged: () =
     api.getDatasets().then(setDatasets).catch((err: Error) => setErrorMsg(err.message));
   };
 
-  const loadGrievances = () => {
+  const loadGrievances = (signal?: AbortSignal) => {
+    setErrorMsg('');
     api
-      .getGrievances({
-        department,
-        district,
-        status: statusFilter,
-        repeat_only: repeatOnly,
-        date_from: dateFrom,
-        date_to: dateTo,
-        search,
-        limit: 50,
-      })
+      .getGrievances(
+        {
+          department,
+          district,
+          status: statusFilter,
+          repeat_only: repeatOnly,
+          date_from: dateFrom,
+          date_to: dateTo,
+          search,
+          limit: 50,
+        },
+        signal,
+      )
       .then((res) => {
         setRecords(res.items);
         setTotal(res.total);
         setDepartments(res.available_departments);
         setDistricts(res.available_districts);
       })
-      .catch((err: Error) => setErrorMsg(err.message));
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) setErrorMsg((err as Error).message);
+      });
   };
 
   useEffect(() => {
@@ -57,7 +63,14 @@ export function DatasetManagement({ onDatasetChanged }: { onDatasetChanged: () =
   }, []);
 
   useEffect(() => {
-    loadGrievances();
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      loadGrievances(controller.signal);
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [department, district, statusFilter, repeatOnly, dateFrom, dateTo, search]);
 

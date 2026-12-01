@@ -1,7 +1,6 @@
 """Analytics API routes: Dashboard, Repeat Pattern Radar, Root Cause Explorer, Geography, and Reports."""
 
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,29 +9,16 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models import Dataset, Grievance, Intervention
+from app.models import Grievance, Intervention
 from app.services.csv_service import build_analytical_report_markdown
 from app.services.geo_engine import build_geographic_summary
 from app.services.recommendation_engine import build_recommendations
 from app.services.root_cause_engine import generate_root_cause_hypotheses
 from app.services.similarity_engine import analyze_repeat_patterns
-from app.services.synthetic_data import ensure_seed_data
 from app.services.warning_engine import generate_early_warnings
+from app.utils import as_utc, get_active_dataset, parse_iso_date_bound
 
 router = APIRouter(prefix="/api", tags=["Analytics"])
-
-
-def _get_active_dataset(db: Session) -> Dataset:
-    ds = db.query(Dataset).filter(Dataset.is_active.is_(True)).first()
-    if not ds:
-        ds = ensure_seed_data(db)
-    return ds
-
-
-def _as_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
 
 
 def _filter_grievances(
@@ -48,18 +34,14 @@ def _filter_grievances(
         results = [g for g in results if g.department == department]
     if district:
         results = [g for g in results if g.district == district]
-    if date_from:
-        try:
-            start_dt = datetime.fromisoformat(date_from).replace(tzinfo=timezone.utc)
-            results = [g for g in results if _as_utc(g.created_at) >= start_dt]
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid date_from format; expected YYYY-MM-DD.") from exc
-    if date_to:
-        try:
-            end_dt = datetime.fromisoformat(date_to).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-            results = [g for g in results if _as_utc(g.created_at) <= end_dt]
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid date_to format; expected YYYY-MM-DD.") from exc
+    start_dt = parse_iso_date_bound(date_from, field_name="date_from") if date_from else None
+    end_dt = parse_iso_date_bound(date_to, end_of_day=True, field_name="date_to") if date_to else None
+    if start_dt and end_dt and end_dt < start_dt:
+        raise HTTPException(status_code=400, detail="date_to must be on or after date_from.")
+    if start_dt:
+        results = [g for g in results if as_utc(g.created_at) >= start_dt]
+    if end_dt:
+        results = [g for g in results if as_utc(g.created_at) <= end_dt]
     return results
 
 
@@ -72,7 +54,7 @@ def get_executive_dashboard(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     all_rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).order_by(Grievance.created_at.asc()).all()
     filtered = _filter_grievances(all_rows, department=department, district=district, date_from=date_from, date_to=date_to)
 
@@ -89,7 +71,7 @@ def get_executive_dashboard(
     # Weekly trend buckets
     weekly_map = defaultdict(lambda: {"total": 0, "repeat": 0, "reopened": 0})
     for g in filtered:
-        dt = _as_utc(g.created_at)
+        dt = as_utc(g.created_at)
         week_label = dt.strftime("%Y-W%W")
         weekly_map[week_label]["total"] += 1
         if g.repeat_indicator:
@@ -167,7 +149,7 @@ def get_repeat_pattern_radar(
     min_cluster_size: int = Query(default=3, ge=2, le=20),
     db: Session = Depends(get_db),
 ):
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     clusters, near_dups = analyze_repeat_patterns(
         rows,
@@ -195,7 +177,7 @@ def get_root_cause_explorer(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     clusters, _ = analyze_repeat_patterns(
         rows,
@@ -224,7 +206,7 @@ def get_geographic_intelligence(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     clusters, _ = analyze_repeat_patterns(
         rows,
@@ -250,13 +232,13 @@ def get_reports_summary(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    ds = _get_active_dataset(db)
+    ds = get_active_dataset(db)
     all_rows = db.query(Grievance).filter(Grievance.dataset_id == ds.id).all()
     rows = _filter_grievances(all_rows, department=department, district=district)
     clusters, _ = analyze_repeat_patterns(rows, similarity_threshold=settings.similarity_threshold)
     hypotheses = generate_root_cause_hypotheses(clusters)
     districts = build_geographic_summary(rows, clusters)
-    recommendations = build_recommendations(db, ds.id, hypotheses)
+    recommendations = build_recommendations(db, ds.id, hypotheses, clusters=clusters)
     warnings = generate_early_warnings(db, ds.id, rows, clusters)
 
     unresolved_cnt = sum(1 for r in rows if r.status in ("Open", "In Progress", "Reopened"))

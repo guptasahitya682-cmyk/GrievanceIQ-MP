@@ -13,42 +13,65 @@ _HOUSE_NO_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Bilingual Hindi -> canonical English/bilingual bridge terms so TF-IDF detects recurring
-# issues across Devanagari Hindi, transliterated Hindi, and English complaints.
-_BILINGUAL_BRIDGE = {
+# Multi-word phrases bridged before single-token matching
+_PHRASE_BRIDGE = {
+    "लोक सेवा": "lok seva kendra portal",
+    "स्ट्रीट लाइट": "streetlight",
+    "बार-बार": "repeated recurring",
+}
+
+# Token-level Hindi (Devanagari + Hinglish) -> canonical English/bilingual bridge terms
+_TOKEN_BRIDGE = {
     "पानी": "water pani",
     "पेयजल": "drinking water peyjal",
+    "जल": "water",
     "नल": "tap water nal",
     "पाइपलाइन": "pipeline leak pipe",
     "रिसाव": "leakage leak",
     "दबाव": "low pressure",
     "गंदा": "contaminated dirty",
+    "दूषित": "contaminated dirty",
+    "मटमैला": "turbid muddy dirty",
+    "बदबूदार": "foul smelling",
     "टैंकर": "water tanker",
+    "सीवर": "sewer",
     "बिजली": "electricity power bijli",
     "वोल्टेज": "voltage fluctuation",
     "ट्रांसफार्मर": "transformer",
+    "ट्रिपिंग": "tripping",
     "कटौती": "power cut outage",
     "बत्ती": "power outage",
+    "फ्यूज": "fuse",
+    "ओवरलोड": "overload",
     "बिल": "billing bill",
     "मीटर": "meter",
     "सड़क": "road sadak",
     "गड्ढे": "potholes road damage",
     "गड्ढा": "pothole road damage",
+    "गड्ढों": "potholes road damage",
     "जलभराव": "waterlogging drainage",
     "नाली": "drainage drain nali",
+    "खुदाई": "digging trench",
     "प्रमाणपत्र": "certificate pramanpatra",
     "जाति": "caste certificate",
     "निवास": "domicile residence certificate",
     "आय": "income certificate",
-    "लोक सेवा": "lok seva kendra portal",
+    "खसरा": "khasra land record",
+    "जन्म": "birth certificate",
     "पोर्टल": "portal server error",
+    "ओटीपी": "otp",
+    "लंबित": "pending delayed",
+    "अटका": "pending stuck",
+    "निरस्त": "rejected",
     "कचरा": "garbage waste kachra",
+    "गंदगी": "garbage filth",
     "सफाई": "sanitation cleaning safai",
-    "स्ट्रीट लाइट": "streetlight",
+    "वाहन": "vehicle tipper",
+    "गाड़ी": "vehicle tipper",
     "स्ट्रीटलाइट": "streetlight",
+    "अंधेरा": "dark unlit",
     "पुनः": "repeat reopened",
     "दोबारा": "repeat reopened",
-    "बार-बार": "repeated recurring",
     "शिकायत": "complaint grievance",
     "paani": "water",
     "pani": "water",
@@ -98,15 +121,19 @@ def normalize_bilingual_text(text: str) -> str:
     # Strip redaction placeholders before vectorization
     normalized = re.sub(r"\[redacted_[a-z]+\]", " ", normalized)
 
-    # Expand bilingual root concepts while keeping original tokens
     extra_tokens = []
-    for src, target in _BILINGUAL_BRIDGE.items():
-        if src in normalized:
+    for phrase, target in _PHRASE_BRIDGE.items():
+        if phrase in normalized:
             extra_tokens.append(target)
 
-    # Keep ASCII letters, digits, and Devanagari Unicode block (\u0900-\u097F)
+    # Keep ASCII letters, digits, and Devanagari characters/matras (\u0900-\u097F)
     cleaned = re.sub(r"[^\w\s\u0900-\u097F]", " ", normalized)
     tokens = [tok for tok in cleaned.split() if len(tok) > 1 and tok not in _STOPWORDS]
+
+    for tok in tokens:
+        if tok in _TOKEN_BRIDGE:
+            extra_tokens.append(_TOKEN_BRIDGE[tok])
+
     if extra_tokens:
         tokens.extend(" ".join(extra_tokens).split())
 

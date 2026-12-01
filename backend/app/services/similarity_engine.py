@@ -2,6 +2,7 @@
 
 import hashlib
 from collections import Counter
+from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -11,6 +12,12 @@ from sklearn.metrics.pairwise import cosine_similarity
 from app.models import Grievance
 from app.schemas import ClusterOut, NearDuplicatePair, SupportingExample
 from app.services.text_normalizer import normalize_bilingual_text
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _stable_cluster_key(department: str, service: str, districts: List[str], top_terms: List[str]) -> str:
@@ -85,7 +92,7 @@ def analyze_repeat_patterns(
                 boost = 0.06
                 if gi.service_category == gj.service_category:
                     boost += 0.08
-                days_apart = abs((gi.created_at - gj.created_at).total_seconds()) / 86400.0
+                days_apart = abs((_as_utc(gi.created_at) - _as_utc(gj.created_at)).total_seconds()) / 86400.0
                 if days_apart <= 45:
                     boost += 0.03
                 combined = min(1.0, text_sim + boost)

@@ -92,10 +92,11 @@ def create_app() -> FastAPI:
         def serve_spa(full_path: str):
             if full_path.startswith("api/"):
                 return JSONResponse(status_code=404, content={"detail": "API endpoint not found."})
-            target = FRONTEND_DIST / full_path
-            if full_path and target.exists() and target.is_file():
+            dist_root = FRONTEND_DIST.resolve()
+            target = (dist_root / full_path).resolve()
+            if full_path and target.is_relative_to(dist_root) and target.exists() and target.is_file():
                 return FileResponse(target)
-            return FileResponse(FRONTEND_DIST / "index.html")
+            return FileResponse(dist_root / "index.html")
     else:
         @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
         def root_fallback():

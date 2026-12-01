@@ -96,6 +96,15 @@ def create_app() -> FastAPI:
             if full_path and target.exists() and target.is_file():
                 return FileResponse(target)
             return FileResponse(FRONTEND_DIST / "index.html")
+    else:
+        @app.get("/", include_in_schema=False)
+        def root_fallback():
+            return {
+                "status": "ok",
+                "product": settings.app_name,
+                "docs": "/docs",
+                "health": "/api/health",
+            }
 
     return app
 
